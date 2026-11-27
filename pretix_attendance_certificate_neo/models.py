@@ -6,7 +6,7 @@ from django.utils.crypto import get_random_string
 from django.utils.translation import gettext_lazy as _
 from django_scopes import scope
 from i18nfield.fields import I18nCharField, I18nTextField
-from pretix.base.models import LoggedModel, Organizer
+from pretix.base.models import Event, LoggedModel, Organizer
 
 
 def bg_name(instance, filename: str) -> str:
@@ -94,12 +94,17 @@ class AttendanceCertificateLayout(LoggedModel):
     def duplicate_for_organizer(self):
         # Lock the organizer so simultaneous copies choose distinct names.
         organizer = Organizer.objects.select_for_update().get(pk=self.organizer_id)
-        taken = {
-            _name_key(name)
-            for name in organizer.attendance_certificate_layouts.values_list(
-                "name", flat=True
-            )
-        }
+        name = self._copy_name(organizer.attendance_certificate_layouts)
+        return self._copy(organizer=organizer, name=name)
+
+    @transaction.atomic
+    def duplicate_for_event(self):
+        event = Event.objects.select_for_update().get(pk=self.event_id)
+        name = self._copy_name(self.visible_to(event))
+        return self.copy_to_event(event, name=name)
+
+    def _copy_name(self, layouts):
+        taken = {_name_key(name) for name in layouts.values_list("name", flat=True)}
         base_name = self.name.strip()
         max_length = self._meta.get_field("name").max_length
         suffix = str(_(" (copy)"))
@@ -107,7 +112,7 @@ class AttendanceCertificateLayout(LoggedModel):
         while True:
             name = base_name[: max_length - len(suffix)].rstrip() + suffix
             if _name_key(name) not in taken:
-                return self._copy(organizer=organizer, name=name)
+                return name
             number += 1
             suffix = _(" (copy %(number)s)") % {"number": number}
 

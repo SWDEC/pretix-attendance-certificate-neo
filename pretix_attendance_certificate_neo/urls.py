@@ -59,6 +59,11 @@ urlpatterns = [
         name="layouts.copy",
     ),
     re_path(
+        r"^control/event/(?P<organizer>[^/]+)/(?P<event>[^/]+)/attendance-certificate/templates/(?P<layout>\d+)/duplicate$",
+        EventLayoutCopyView.as_view(duplicate=True),
+        name="layouts.duplicate",
+    ),
+    re_path(
         r"^control/event/(?P<organizer>[^/]+)/(?P<event>[^/]+)/attendance-certificate/templates/assign$",
         EventLayoutAssignView.as_view(),
         name="layouts.assign",

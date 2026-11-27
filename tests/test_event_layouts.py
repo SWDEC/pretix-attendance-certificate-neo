@@ -41,6 +41,17 @@ def _copy_url(event, layout):
     )
 
 
+def _duplicate_url(event, layout):
+    return reverse(
+        "plugins:pretix_attendance_certificate_neo:layouts.duplicate",
+        kwargs={
+            "organizer": event.organizer.slug,
+            "event": event.slug,
+            "layout": layout.pk,
+        },
+    )
+
+
 def _add_url(event):
     return reverse(
         "plugins:pretix_attendance_certificate_neo:layouts.add",
@@ -149,6 +160,51 @@ def test_toggle_requires_change_permission(client, event, organizer_layout):
     assert response.status_code != 302
     with scopes_disabled():
         assert not organizer_layout.active_events.filter(pk=event.pk).exists()
+
+
+@pytest.mark.django_db
+def test_duplicate_event_layout(logged_in_client, event, layout, organizer_layout):
+    layout.layout = "[]"
+    layout.mail_subject = {"en": "Subject", "de": "Betreff"}
+    layout.mail_text = {"en": "Body", "de": "Text"}
+    layout.save()
+    organizer_layout.name = f"{layout.name.lower()} (copy)"
+    organizer_layout.save()
+    with scopes_disabled():
+        checkin_list = event.checkin_lists.create(name="Passed")
+        original = LayoutActivation.objects.create(
+            event=event, layout=layout, checkin_list=checkin_list
+        )
+
+    url = _duplicate_url(event, layout)
+    assert url in logged_in_client.get(_list_url(event)).rendered_content
+    assert logged_in_client.get(url).status_code == 405
+    assert logged_in_client.post(url).url == _list_url(event)
+    assert logged_in_client.post(url).url == _list_url(event)
+
+    copies = event.attendance_certificate_layouts.exclude(pk=layout.pk)
+    assert set(copies.values_list("name", flat=True)) == {
+        f"{layout.name} (copy 2)",
+        f"{layout.name} (copy 3)",
+    }
+    for copy in copies:
+        assert copy.layout == layout.layout
+        assert copy.mail_subject == layout.mail_subject
+        assert copy.mail_text == layout.mail_text
+        activation = LayoutActivation.objects.get(event=event, layout=copy)
+        assert not activation.active
+        assert activation.checkin_list_id == checkin_list.pk
+    original.refresh_from_db()
+    assert original.active
+
+
+@pytest.mark.django_db
+def test_duplicate_rejects_organizer_template(
+    logged_in_client, event, organizer_layout
+):
+    url = _duplicate_url(event, organizer_layout)
+    assert logged_in_client.post(url).status_code == 404
+    assert not event.attendance_certificate_layouts.exists()
 
 
 @pytest.mark.django_db

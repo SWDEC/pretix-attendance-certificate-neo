@@ -298,9 +298,13 @@ def pretix_logentry_display(sender, logentry, **kwargs):
         logentry.action_type
         == "pretix.plugins.pretix_attendance_certificate_neo.layout.copied"
     ):
-        return _(
-            'The certificate template "{name}" was created as a copy of the '
-            'organizer-wide template "{source}".'
+        return (
+            _('The certificate template "{name}" was created as a copy of "{source}".')
+            if logentry.parsed_data.get("source_event_owned")
+            else _(
+                'The certificate template "{name}" was created as a copy of the '
+                'organizer-wide template "{source}".'
+            )
         ).format(
             name=logentry.parsed_data.get("name"),
             source=logentry.parsed_data.get("source"),

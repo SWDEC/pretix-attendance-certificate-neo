@@ -151,27 +151,38 @@ class EventLayoutToggleView(EventPermissionRequiredMixin, TemplateView):
 
 
 class EventLayoutCopyView(EventPermissionRequiredMixin, View):
-    """Copies an organizer-wide template into an event-owned one. The copy
+    """Copies a template into an event-owned one. The copy
     starts deactivated (with the original's check-in list, if any) and the
     original keeps its activation state, so nothing changes for attendees
     until someone deliberately switches over."""
 
     permission = "can_change_event_settings"
+    duplicate = False
 
     @transaction.atomic
     def post(self, request, *args, **kwargs):
         event = request.event
-        source = get_object_or_404(
-            AttendanceCertificateLayout, organizer=event.organizer, pk=kwargs["layout"]
+        sources = (
+            event.attendance_certificate_layouts
+            if self.duplicate
+            else event.organizer.attendance_certificate_layouts
         )
+        source = get_object_or_404(sources, pk=kwargs["layout"])
         back = reverse(
             "plugins:pretix_attendance_certificate_neo:layouts",
             kwargs={"organizer": event.organizer.slug, "event": event.slug},
         )
-        missing_background = _(
-            'The template "{name}" could not be copied because its background PDF '
-            "is missing. Please ask an administrator of your organizer to upload "
-            "the background of the organizer-wide template again."
+        missing_background = (
+            _(
+                'The template "{name}" could not be copied because its '
+                "background PDF is missing."
+            )
+            if self.duplicate
+            else _(
+                'The template "{name}" could not be copied because its background PDF '
+                "is missing. Please ask an administrator of your organizer to upload "
+                "the background of the organizer-wide template again."
+            )
         ).format(name=source.name)
         if source.background and not source.background.storage.exists(
             source.background.name
@@ -179,7 +190,11 @@ class EventLayoutCopyView(EventPermissionRequiredMixin, View):
             messages.error(request, missing_background)
             return redirect(back)
         try:
-            layout = source.copy_to_event(event, name=source.name)
+            layout = (
+                source.duplicate_for_event()
+                if self.duplicate
+                else source.copy_to_event(event, name=source.name)
+            )
         except FileNotFoundError:
             # Vanished between the check above and the copy.
             messages.error(request, missing_background)
@@ -197,7 +212,12 @@ class EventLayoutCopyView(EventPermissionRequiredMixin, View):
         layout.log_action(
             LOG_PREFIX + "layout.copied",
             user=request.user,
-            data={"name": layout.name, "source": source.name, "source_id": source.pk},
+            data={
+                "name": layout.name,
+                "source": source.name,
+                "source_id": source.pk,
+                "source_event_owned": self.duplicate,
+            },
         )
         messages.success(
             request,
