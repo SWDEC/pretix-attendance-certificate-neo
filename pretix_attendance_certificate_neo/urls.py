@@ -12,6 +12,7 @@ from .views.event_templates import (
     EventLayoutUpdateView,
 )
 from .views.organizer import (
+    OrganizerLayoutCopyView,
     OrganizerLayoutCreateView,
     OrganizerLayoutDeleteView,
     OrganizerLayoutListView,
@@ -71,6 +72,11 @@ urlpatterns = [
         r"^control/organizer/(?P<organizer>[^/]+)/attendance-certificate/templates/add$",
         OrganizerLayoutCreateView.as_view(),
         name="organizer.layouts.add",
+    ),
+    re_path(
+        r"^control/organizer/(?P<organizer>[^/]+)/attendance-certificate/templates/(?P<layout>\d+)/copy$",
+        OrganizerLayoutCopyView.as_view(),
+        name="organizer.layouts.copy",
     ),
     re_path(
         r"^control/organizer/(?P<organizer>[^/]+)/attendance-certificate/templates/(?P<layout>\d+)/edit$",

@@ -6,7 +6,7 @@ from django.utils.crypto import get_random_string
 from django.utils.translation import gettext_lazy as _
 from django_scopes import scope
 from i18nfield.fields import I18nCharField, I18nTextField
-from pretix.base.models import LoggedModel
+from pretix.base.models import LoggedModel, Organizer
 
 
 def bg_name(instance, filename: str) -> str:
@@ -87,10 +87,35 @@ class AttendanceCertificateLayout(LoggedModel):
     def scope_organizer(self):
         return self.organizer or self.event.organizer
 
-    @transaction.atomic
     def copy_to_event(self, event, *, name):
+        return self._copy(event=event, name=name)
+
+    @transaction.atomic
+    def duplicate_for_organizer(self):
+        # Lock the organizer so simultaneous copies choose distinct names.
+        organizer = Organizer.objects.select_for_update().get(pk=self.organizer_id)
+        taken = {
+            _name_key(name)
+            for name in organizer.attendance_certificate_layouts.values_list(
+                "name", flat=True
+            )
+        }
+        base_name = self.name.strip()
+        max_length = self._meta.get_field("name").max_length
+        suffix = str(_(" (copy)"))
+        number = 1
+        while True:
+            name = base_name[: max_length - len(suffix)].rstrip() + suffix
+            if _name_key(name) not in taken:
+                return self._copy(organizer=organizer, name=name)
+            number += 1
+            suffix = _(" (copy %(number)s)") % {"number": number}
+
+    @transaction.atomic
+    def _copy(self, *, name, event=None, organizer=None):
         layout = AttendanceCertificateLayout.objects.create(
             event=event,
+            organizer=organizer,
             name=name,
             layout=self.layout,
             mail_subject=self.mail_subject,

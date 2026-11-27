@@ -1,8 +1,9 @@
 from django.contrib import messages
+from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
-from django.views.generic import CreateView, ListView, UpdateView
+from django.views.generic import CreateView, ListView, UpdateView, View
 from pretix.control.permissions import OrganizerPermissionRequiredMixin
 from pretix.control.views.organizer import OrganizerDetailViewMixin
 from pretix.helpers.compat import CompatDeleteView
@@ -82,6 +83,49 @@ class OrganizerLayoutCreateView(
     def form_invalid(self, form):
         messages.error(self.request, _("Your changes could not be saved."))
         return super().form_invalid(form)
+
+
+class OrganizerLayoutCopyView(
+    OrganizerDetailViewMixin, OrganizerPermissionRequiredMixin, View
+):
+    permission = "can_change_organizer_settings"
+
+    @transaction.atomic
+    def post(self, request, *args, **kwargs):
+        source = get_object_or_404(
+            request.organizer.attendance_certificate_layouts,
+            event__isnull=True,
+            pk=kwargs["layout"],
+        )
+        back = reverse(
+            "plugins:pretix_attendance_certificate_neo:organizer.layouts",
+            kwargs={"organizer": request.organizer.slug},
+        )
+        try:
+            if source.background and not source.background.storage.exists(
+                source.background.name
+            ):
+                raise FileNotFoundError(source.background.name)
+            layout = source.duplicate_for_organizer()
+        except FileNotFoundError:
+            messages.error(
+                request,
+                _(
+                    'The template "{name}" could not be copied because its '
+                    "background PDF is missing."
+                ).format(name=source.name),
+            )
+            return redirect(back)
+
+        layout.log_action(
+            "pretix.plugins.pretix_attendance_certificate_neo.layout.copied",
+            user=request.user,
+            data={"name": layout.name, "source": source.name, "source_id": source.pk},
+        )
+        messages.success(
+            request, _('The template was copied as "{name}".').format(name=layout.name)
+        )
+        return redirect(back)
 
 
 class OrganizerLayoutUpdateView(

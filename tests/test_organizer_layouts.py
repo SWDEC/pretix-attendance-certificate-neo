@@ -1,12 +1,17 @@
 import re
 
 import pytest
+from django.core.files.base import ContentFile
+from django.core.files.storage import FileSystemStorage
 from django.test import RequestFactory
 from django.urls import reverse
 from django_scopes import scopes_disabled
-from pretix.base.models import Team, User
+from pretix.base.models import LogEntry, Organizer, Team, User
 
-from pretix_attendance_certificate_neo.models import AttendanceCertificateLayout
+from pretix_attendance_certificate_neo.models import (
+    AttendanceCertificateLayout,
+    LayoutActivation,
+)
 from pretix_attendance_certificate_neo.signals import control_nav_organizer_import
 
 
@@ -27,6 +32,13 @@ def _add_url(event):
 def _delete_url(event, layout):
     return reverse(
         "plugins:pretix_attendance_certificate_neo:organizer.layouts.delete",
+        kwargs={"organizer": event.organizer.slug, "layout": layout.pk},
+    )
+
+
+def _copy_url(event, layout):
+    return reverse(
+        "plugins:pretix_attendance_certificate_neo:organizer.layouts.copy",
         kwargs={"organizer": event.organizer.slug, "layout": layout.pk},
     )
 
@@ -107,6 +119,136 @@ def test_list_does_not_show_event_owned_layouts(organizer_client, event, layout)
     response = organizer_client.get(_list_url(event))
     assert response.status_code == 200
     assert layout.name not in response.rendered_content
+
+
+@pytest.mark.django_db
+def test_duplicate_organizer_layout(
+    organizer_client, event, organizer_layout, settings, tmp_path
+):
+    settings.MEDIA_ROOT = tmp_path
+    source = organizer_layout
+    source.layout = "[]"
+    source.mail_subject = {"en": "Subject", "de": "Betreff"}
+    source.mail_text = {"en": "Body", "de": "Text"}
+    background = b"%PDF-1.4"
+    with scopes_disabled():
+        source.background.save("background.pdf", ContentFile(background))
+        checkin_list = event.checkin_lists.create(name="Passed")
+        activation = LayoutActivation.objects.create(
+            event=event, layout=source, checkin_list=checkin_list
+        )
+        event.plugins = ""
+        event.save()
+
+    url = _copy_url(event, source)
+    page = organizer_client.get(_list_url(event))
+    assert url in page.rendered_content
+    assert 'aria-label="Duplicate template"' in page.rendered_content
+    assert organizer_client.get(url).status_code == 405
+    response = organizer_client.post(url, follow=True)
+    assert response.redirect_chain == [(_list_url(event), 302)]
+    assert 'The template was copied as "Organizer-wide (copy)".' in [
+        str(message) for message in response.context["messages"]
+    ]
+
+    with scopes_disabled():
+        copy = AttendanceCertificateLayout.objects.exclude(pk=source.pk).get()
+        assert (copy.organizer_id, copy.event_id) == (event.organizer_id, None)
+        assert copy.name == "Organizer-wide (copy)"
+        assert copy.layout == source.layout
+        assert copy.mail_subject == source.mail_subject
+        assert copy.mail_text == source.mail_text
+        assert copy.background.name != source.background.name
+        with copy.background.open("rb") as copied_background:
+            assert copied_background.read() == background
+        assert not LayoutActivation.objects.filter(layout=copy).exists()
+        activation.refresh_from_db()
+        assert activation.active
+        assert activation.checkin_list_id == checkin_list.pk
+        entry = LogEntry.objects.get(action_type__endswith="layout.copied")
+        assert entry.object_id == copy.pk
+        assert entry.organizer_id == event.organizer_id
+        assert entry.parsed_data["source_id"] == source.pk
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("base_name", ["Organizer-wide", "A" * 190])
+def test_duplicate_uses_available_names(
+    organizer_client, event, organizer_layout, base_name
+):
+    first_name = base_name[:183] + " (copy)"
+    with scopes_disabled():
+        organizer_layout.name = base_name
+        organizer_layout.save()
+        collision = (
+            f" {first_name.lower()} " if len(first_name) < 189 else first_name.lower()
+        )
+        AttendanceCertificateLayout.objects.create(
+            organizer=event.organizer, name=collision
+        )
+
+    url = _copy_url(event, organizer_layout)
+    assert organizer_client.post(url).status_code == 302
+    assert organizer_client.post(url).status_code == 302
+
+    with scopes_disabled():
+        names = set(
+            event.organizer.attendance_certificate_layouts.values_list(
+                "name", flat=True
+            )
+        )
+    assert names == {
+        base_name,
+        collision,
+        base_name[:181] + " (copy 2)",
+        base_name[:181] + " (copy 3)",
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("vanishes_during_copy", [False, True])
+def test_duplicate_with_missing_background(
+    organizer_client,
+    event,
+    organizer_layout,
+    settings,
+    tmp_path,
+    monkeypatch,
+    vanishes_during_copy,
+):
+    settings.MEDIA_ROOT = tmp_path
+    organizer_layout.background = "pub/missing/background.pdf"
+    organizer_layout.save()
+    if vanishes_during_copy:
+        monkeypatch.setattr(FileSystemStorage, "exists", lambda self, name: True)
+
+    response = organizer_client.post(_copy_url(event, organizer_layout), follow=True)
+    assert "background PDF is missing" in response.rendered_content
+    with scopes_disabled():
+        assert AttendanceCertificateLayout.objects.count() == 1
+        assert not LogEntry.objects.filter(
+            action_type__endswith="layout.copied"
+        ).exists()
+
+
+@pytest.mark.django_db
+def test_duplicate_rejects_out_of_scope_templates(organizer_client, event, layout):
+    with scopes_disabled():
+        other = Organizer.objects.create(name="Other", slug="other")
+        foreign_layout = AttendanceCertificateLayout.objects.create(
+            organizer=other, name="Foreign"
+        )
+    for source in (layout, foreign_layout):
+        assert organizer_client.post(_copy_url(event, source)).status_code == 404
+    assert AttendanceCertificateLayout.objects.count() == 2
+
+
+@pytest.mark.django_db
+def test_duplicate_requires_organizer_permission(
+    logged_in_client, event, organizer_layout
+):
+    assert logged_in_client.post(_copy_url(event, organizer_layout)).status_code == 403
+    assert AttendanceCertificateLayout.objects.count() == 1
 
 
 @pytest.mark.django_db
