@@ -184,8 +184,8 @@ def test_duplicate_event_layout(logged_in_client, event, layout, organizer_layou
 
     copies = event.attendance_certificate_layouts.exclude(pk=layout.pk)
     assert set(copies.values_list("name", flat=True)) == {
+        f"{layout.name} (copy)",
         f"{layout.name} (copy 2)",
-        f"{layout.name} (copy 3)",
     }
     for copy in copies:
         assert copy.layout == layout.layout

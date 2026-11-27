@@ -100,7 +100,7 @@ class AttendanceCertificateLayout(LoggedModel):
     @transaction.atomic
     def duplicate_for_event(self):
         event = Event.objects.select_for_update().get(pk=self.event_id)
-        name = self._copy_name(self.visible_to(event))
+        name = self._copy_name(event.attendance_certificate_layouts)
         return self.copy_to_event(event, name=name)
 
     def _copy_name(self, layouts):
