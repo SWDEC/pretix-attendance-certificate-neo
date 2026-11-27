@@ -21,6 +21,16 @@ msgstr "Teilnahmebescheinigung"
 msgid "Attendance Certificate Neo"
 msgstr "Teilnahmebescheinigung Neo"
 
+msgid "Duplicate template"
+msgstr "Vorlage duplizieren"
+
+msgid " (copy)"
+msgstr " (Kopie)"
+
+#, python-format
+msgid " (copy %(number)s)"
+msgstr " (Kopie %(number)s)"
+
 #: apps.py:18
 msgid "Create Attendance Certificates for your attendees"
 msgstr "Erstelle Teilnahmebescheinigungen für deine Teilnehmer*innen"

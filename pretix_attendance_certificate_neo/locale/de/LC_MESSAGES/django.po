@@ -17,6 +17,16 @@ msgstr "Teilnahmebescheinigung Neo"
 msgid "Copy to this event"
 msgstr "In diese Veranstaltung kopieren"
 
+msgid "Duplicate template"
+msgstr "Vorlage duplizieren"
+
+msgid " (copy)"
+msgstr " (Kopie)"
+
+#, python-format
+msgid " (copy %(number)s)"
+msgstr " (Kopie %(number)s)"
+
 msgid "This template is active for events that already have an active template named \"{name}\": {events}. Active templates of an event need different names."
 msgstr "Diese Vorlage ist in Veranstaltungen aktiv, die bereits eine aktive Vorlage namens „{name}“ haben: {events}. Aktive Vorlagen einer Veranstaltung brauchen unterschiedliche Namen."
 

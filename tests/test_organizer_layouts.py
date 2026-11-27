@@ -5,6 +5,7 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.test import RequestFactory
 from django.urls import reverse
+from django.utils.translation import get_language, override
 from django_scopes import scopes_disabled
 from pretix.base.models import LogEntry, Organizer, Team, User
 
@@ -203,6 +204,54 @@ def test_duplicate_uses_available_names(
         base_name[:181] + " (copy 2)",
         base_name[:181] + " (copy 3)",
     }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("source_suffix", "expected_number"),
+    [(" (copy)", 3), (" (copy 4)", 5), (" (copy 4) (copy)", 5)],
+)
+def test_duplicate_an_organizer_copy(
+    organizer_client, event, organizer_layout, source_suffix, expected_number
+):
+    base_name = organizer_layout.name
+    organizer_layout.name = base_name + source_suffix
+    organizer_layout.save()
+    AttendanceCertificateLayout.objects.create(
+        organizer=event.organizer, name=f"{base_name} (copy 2)"
+    )
+
+    response = organizer_client.post(_copy_url(event, organizer_layout))
+
+    assert response.url == _list_url(event)
+    assert event.organizer.attendance_certificate_layouts.filter(
+        name=f"{base_name} (copy {expected_number})"
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_duplicate_continues_numbering_across_locales(
+    organizer_layout, monkeypatch, settings
+):
+    settings.LANGUAGES = [("en", "English"), ("de", "German")]
+    translations = {
+        " (copy)": " (Kopie)",
+        " (copy %(number)s)": " (Kopie %(number)s)",
+    }
+
+    def translate(message):
+        return translations.get(message, message) if get_language() == "de" else message
+
+    monkeypatch.setattr("pretix_attendance_certificate_neo.models.gettext", translate)
+    with override("de"):
+        first = organizer_layout.duplicate_for_organizer()
+        assert first.name == f"{organizer_layout.name} (Kopie)"
+    with override("en"):
+        second = first.duplicate_for_organizer()
+        assert second.name == f"{organizer_layout.name} (copy 2)"
+        assert organizer_layout.duplicate_for_organizer().name == (
+            f"{organizer_layout.name} (copy 3)"
+        )
 
 
 @pytest.mark.django_db

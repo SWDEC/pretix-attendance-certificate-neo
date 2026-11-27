@@ -1,12 +1,37 @@
+import re
 import string
 
+from django.conf import settings
 from django.db import models, transaction
 from django.db.models import Q
 from django.utils.crypto import get_random_string
+from django.utils.translation import get_language, gettext, gettext_noop, override
 from django.utils.translation import gettext_lazy as _
 from django_scopes import scope
 from i18nfield.fields import I18nCharField, I18nTextField
 from pretix.base.models import LoggedModel, Organizer
+
+_COPY_SUFFIX = gettext_noop(" (copy)")
+_NUMBERED_COPY_SUFFIX = gettext_noop(" (copy %(number)s)")
+
+
+def _copy_suffix_formats():
+    active_language = get_language()
+    current = gettext(_COPY_SUFFIX), gettext(_NUMBERED_COPY_SUFFIX)
+    formats = [current, (_COPY_SUFFIX, _NUMBERED_COPY_SUFFIX)]
+    for language, _label in settings.LANGUAGES:
+        if language != active_language:
+            with override(language):
+                formats.append((gettext(_COPY_SUFFIX), gettext(_NUMBERED_COPY_SUFFIX)))
+    return list(dict.fromkeys(formats))
+
+
+def _copy_suffix_pattern(format_string):
+    prefix = r"(?:^|\s+)" if format_string.startswith(" ") else ""
+    suffix = re.escape(format_string.lstrip()).replace(
+        re.escape("%(number)s"), r"(?P<number>[0-9]+)"
+    )
+    return re.compile(prefix + suffix + r"$", re.IGNORECASE)
 
 
 def bg_name(instance, filename: str) -> str:
@@ -102,14 +127,26 @@ class AttendanceCertificateLayout(LoggedModel):
         }
         base_name = self.name.strip()
         max_length = self._meta.get_field("name").max_length
-        suffix = str(_(" (copy)"))
+        formats = _copy_suffix_formats()
+        patterns = [_copy_suffix_pattern(fmt) for pair in formats for fmt in pair]
         number = 1
+        while matches := [m for p in patterns if (m := p.search(base_name))]:
+            match = min(matches, key=lambda m: m.start())
+            number = max(number, int(match.groupdict().get("number") or 1) + 1)
+            base_name = base_name[: match.start()].rstrip()
+
         while True:
-            name = base_name[: max_length - len(suffix)].rstrip() + suffix
-            if _name_key(name) not in taken:
-                return self._copy(organizer=organizer, name=name)
+            suffixes = [
+                plain if number == 1 else numbered % {"number": number}
+                for plain, numbered in formats
+            ]
+            names = [
+                (base_name[: max_length - len(suffix)].rstrip() + suffix).strip()
+                for suffix in suffixes
+            ]
+            if taken.isdisjoint(map(_name_key, names)):
+                return self._copy(organizer=organizer, name=names[0])
             number += 1
-            suffix = _(" (copy %(number)s)") % {"number": number}
 
     @transaction.atomic
     def _copy(self, *, name, event=None, organizer=None):
